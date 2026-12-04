@@ -1,212 +1,288 @@
 /**
  * @file perceptron.c
- * 
+ *
  * @author Pedro Santos Pozza
- * 
+ *
  * @brief This file implements the classic single-layer perceptron
  *        algorithm for binary classification.
  *
- * @details The implementation is based on Rosenblat's algorithm
- *          presented on "The perceptron: A probabilistic model for 
- *          information storage and organization in the brain""
- *
-*/
+ * @details Supports datasets with different numbers of attributes.
+ */
 
 #include <stdio.h>
 #include <stdlib.h>
-#include<stdint.h>
+#include <stdint.h>
+#include <string.h>
+#include <math.h>
 
 #include "perceptron.h"
 
 const uint16_t max_epochs = 1000;
 const double ni = 0.1;
-const uint8_t n = ATTRIBUTES;
+
 
 /**
- * @brief This function imports the dataset into Dataset struct
- * 
- * @param[path] String containing the OS path to the dataset
- * 
- * @return Dataset structure separating attributes, class and rows
+ * @brief Imports the dataset into a Dataset structure.
+ *
+ * @param path OS path to the dataset.
+ * @param n Number of attributes.
+ *
+ * @return Dataset containing attributes, classes and dimensions.
  */
-Dataset read_data(const char *path)
+Dataset read_data(const char *path, uint8_t n)
 {
+    Dataset data = {0};
+
+    if(n == 0)
+    {
+        printf("Invalid number of attributes\n");
+        return data;
+    }
+
     FILE *file = fopen(path, "r");
 
-    if (file == NULL)
+    if(file == NULL)
     {
-        perror("error opening file.\n");
-        return (Dataset){NULL, NULL, 0};
+        perror("Error opening file");
+        return data;
     }
 
     char line[1024];
     uint16_t rows = 0;
 
-    while (fgets(line, sizeof(line), file) != NULL)
+    while(fgets(line, sizeof(line), file) != NULL)
     {
+        if(rows == UINT16_MAX)
+        {
+            fclose(file);
+            return (Dataset){0};
+        }
+
         rows++;
     }
 
     rewind(file);
-    
-    double param1, param2;
-    int y;
 
-    while(fgets(line, sizeof(line), file) != NULL)
+    if(rows == 0)
     {
-        int result = sscanf(line, "%lf, %lf, %d", &param1, &param2, &y);
-
-        if (result == ATTRIBUTES + 1)
-        {
-            // printf("param1: %lf, param2: %lf, class: %d\n", param1, param2, y);
-        }
-        else
-        {
-            printf("incorrect number of parameters\n");
-            fclose(file);
-            return (Dataset){NULL, NULL, 0};
-        }
-    }
-
-    rewind(file);
-
-    double (*X)[ATTRIBUTES] = malloc(rows * sizeof(*X));
-    int *Y = malloc(rows * sizeof(*Y));
-
-    if (X == NULL || Y == NULL)
-    {
-        printf("memmory allocation error\n");
-        free(X);
-        free(Y);
         fclose(file);
-        return (Dataset){NULL, NULL, 0};
+        return data;
     }
 
+    /* Memory allocation */
+    data.X = calloc(rows, sizeof(*data.X));
+    data.Y = malloc(rows * sizeof(*data.Y));
+    data.rows = rows;
+    data.cols = n;
+
+    if(data.X == NULL || data.Y == NULL)
+    {
+        printf("Memory allocation error\n");
+        free_dataset(data);
+        fclose(file);
+        return (Dataset){0};
+    }
+
+    /* Allocate each row */
+    for(int i = 0; i < rows; i++)
+    {
+        data.X[i] = malloc(n * sizeof(double));
+
+        if(data.X[i] == NULL)
+        {
+            printf("Memory allocation error\n");
+            free_dataset(data);
+            fclose(file);
+            return (Dataset){0};
+        }
+    }
+
+    /* Extract CSV data */
     uint16_t i = 0;
 
     while(i < rows && fgets(line, sizeof(line), file) != NULL)
     {
-        int result = sscanf(line, "%lf, %lf, %d", &X[i][0], &X[i][1], &Y[i]);
+        char *token = strtok(line, ",\r\n");
+        char *end;
 
-        if (result == ATTRIBUTES + 1)
+        /* Extract attributes */
+        for(int j = 0; j < n; j++)
         {
-            i++;
+            if(token == NULL)
+            {
+                goto invalid_data;
+            }
+
+            data.X[i][j] = strtod(token, &end);
+
+            if(end == token || *end != '\0' ||
+               !isfinite(data.X[i][j]))
+            {
+                goto invalid_data;
+            }
+
+            token = strtok(NULL, ",\r\n");
         }
+
+        /* Extract expected class */
+        if(token == NULL)
+        {
+            goto invalid_data;
+        }
+
+        long y = strtol(token, &end, 10);
+
+        if(end == token || *end != '\0' ||
+           (y != 0 && y != 1))
+        {
+            goto invalid_data;
+        }
+
+        data.Y[i] = (int)y;
+
+        if(strtok(NULL, ",\r\n") != NULL)
+        {
+            goto invalid_data;
+        }
+
+        i++;
+    }
+
+    if(i != rows || ferror(file))
+    {
+        goto invalid_data;
     }
 
     fclose(file);
 
-    Dataset data;
-    data.X = X;
-    data.Y = Y;
-    data.rows = i;
-
     return data;
+
+invalid_data:
+    printf("Invalid dataset at row %d\n", i + 1);
+    free_dataset(data);
+    fclose(file);
+    return (Dataset){0};
 }
 
+
 /**
- * @brief This function implements perceptron algorithm
- * 
- * @param[data]         Dataset
- * @param[n]            Number of attributes used
- * @param[ni]           Learning rate
- * @param[max_epochs]   Max epochs of training
- * 
- * @return Perceptron struct containing bias and weigths final values
+ * @brief Implements the perceptron training algorithm.
+ *
+ * @param path OS path to the training dataset.
+ * @param n Number of attributes.
+ * @param ni Learning rate.
+ * @param max_epochs Maximum number of training epochs.
+ *
+ * @return Trained perceptron.
  */
-Perceptron algorithm(const char *path, const uint8_t n, const double ni, const uint16_t max_epochs)
+Perceptron algorithm(const char *path, const uint8_t n,
+                     const double ni, const uint16_t max_epochs,
+                     const char *history_path)
 {
+    Perceptron perceptron = {0};
+
+    Dataset data = read_data(path, n);
+
+    if(data.X == NULL || data.Y == NULL)
+    {
+        printf("Failed to reach dataset\n");
+        return perceptron;
+    }
+
     /* Initialization */
-    double w[n];
-    for(int i=0; i<n; i++)
+    perceptron.w = calloc(n, sizeof(double));
+    perceptron.bias = 0;
+    perceptron.n = n;
+
+    if(perceptron.w == NULL)
     {
-        w[i] = 0;
+        free_dataset(data);
+        return (Perceptron){0};
     }
 
-    double b = 0;
-    int e;
-    int y_pred;
+    FILE *history = fopen(history_path, "w");
 
-    Dataset data = read_data(path);
-
-    if (data.X == NULL || data.Y == NULL)
+    if(history == NULL)
     {
-        printf("failed to reach dataset\n");
-        return (Perceptron){{0}, 0};
+        perror("Could not create history file");
+        free_dataset(data);
+        free_perceptron(perceptron);
+        return (Perceptron){0};
     }
 
+    fprintf(history, "epoch,errors,error_rate\n");
     /* Training */
-    for(int it=0; it<max_epochs; it++)
+    for(int it = 0; it < max_epochs; it++)
     {
         int errors = 0;
-        for(int i=0; i<data.rows; i++)
+
+        for(int i = 0; i < data.rows; i++)
         {
             double *x = data.X[i];
             int y = data.Y[i];
 
-            double z = b;
+            double z = perceptron.bias;
 
-            for(int j=0; j<n; j++)
+            for(int j = 0; j < n; j++)
             {
-                z = z + w[j] * x[j];
+                z += perceptron.w[j] * x[j];
             }
 
-            if(z >= 0)
-            {
-                y_pred = 1;
-            }
-            else
-            {
-                y_pred = 0;
-            }
-
-            e = y - y_pred;
+            int y_pred = (z >= 0) ? 1 : 0;
+            int e = y - y_pred;
 
             if(e != 0)
             {
-                for(int j=0; j<n; j++)
+                for(int j = 0; j < n; j++)
                 {
-                    w[j] = w[j] + (ni * e * x[j]);
+                    perceptron.w[j] += ni * e * x[j];
                 }
 
-                b = b + (ni * e);
-                errors += 1;
+                perceptron.bias += ni * e;
+
+                errors++;
             }
         }
-        // printf("Epoch: %d | Errors: %d\n", it + 1, errors);
+
+        fprintf(history, "%d,%d,%lf\n",
+        it + 1,
+        errors,
+        (double)errors / data.rows);
+
         if(errors == 0)
         {
             break;
         }
     }
-    Perceptron perceptron = {0};
-    perceptron.bias = b;
-    for(int i=0; i<n; i++)
-    {
-        perceptron.w[i] = w[i];
-    }
-
+    fclose(history);
     free_dataset(data);
-    
+
     return perceptron;
 }
 
 
 /**
- * @brief This function predicts the sample class based on the
- *        trained perceptron
- * 
- * @param[perceptron]   Trained perceptron
- * @param[x]            Pointer to the sample
- * @param[n]            Number of attributes used
- * 
- * @retval Predicted binary class of the sample (0 or 1)
+ * @brief Predicts the class of a sample.
+ *
+ * @param perceptron Trained perceptron.
+ * @param dataset Dataset containing the sample.
+ * @param row Sample index.
+ *
+ * @return Predicted class or -1 on error.
  */
 int predict(Perceptron perceptron, Dataset dataset, int row)
 {
+    if(perceptron.w == NULL || dataset.X == NULL ||
+       perceptron.n != dataset.cols ||
+       row < 0 || row >= dataset.rows)
+    {
+        printf("Invalid prediction parameters\n");
+        return -1;
+    }
+
     double z = perceptron.bias;
 
-    for(int j = 0; j < ATTRIBUTES; j++)
+    for(int j = 0; j < perceptron.n; j++)
     {
         z += perceptron.w[j] * dataset.X[row][j];
     }
@@ -216,20 +292,22 @@ int predict(Perceptron perceptron, Dataset dataset, int row)
 
 
 /**
- * @brief This function creates a .csv file with the predicted class
- * 
- * @param[perceptron]   Trained perceptron
- * @param[data]         Test dataset
- * @param[n]            Number of attributes from dataset
- * 
- * @param[path]         OS path to the created .csv
+ * @brief Creates a CSV file with the predicted classes.
+ *
+ * @param perceptron Trained perceptron.
+ * @param data Test dataset.
+ * @param path OS path to the output CSV.
+ *
+ * @return 0 on success or -1 on error.
  */
-int predict_dataset(Perceptron perceptron, Dataset data, const char *path)
+int predict_dataset(Perceptron perceptron, Dataset data,
+                    const char *path)
 {
-
-    if (data.X == NULL || data.Y == NULL || data.rows == 0)
+    if(data.X == NULL || data.Y == NULL ||
+       data.rows == 0 || perceptron.w == NULL ||
+       perceptron.n != data.cols)
     {
-        printf("Invalid dataset\n");
+        printf("Invalid dataset or perceptron\n");
         return -1;
     }
 
@@ -237,24 +315,51 @@ int predict_dataset(Perceptron perceptron, Dataset data, const char *path)
 
     if(file == NULL)
     {
-        printf("couldn't create predict file");
+        perror("Could not create prediction file");
         return -1;
     }
 
-    for(int i=0; i < data.rows; i++)
+    for(int i = 0; i < data.rows; i++)
     {
         int y_pred = predict(perceptron, data, i);
 
-        fprintf(file, "%d\n", y_pred);
+        if(y_pred < 0 || fprintf(file, "%d\n", y_pred) < 0)
+        {
+            fclose(file);
+            return -1;
+        }
     }
 
-    fclose(file);
-    
-    return 0;
+    return fclose(file) == 0 ? 0 : -1;
 }
 
+
+/**
+ * @brief Frees the memory allocated for the dataset.
+ *
+ * @param data Dataset to free.
+ */
 void free_dataset(Dataset data)
 {
+    if(data.X != NULL)
+    {
+        for(int i = 0; i < data.rows; i++)
+        {
+            free(data.X[i]);
+        }
+    }
+
     free(data.X);
     free(data.Y);
+}
+
+
+/**
+ * @brief Frees the memory allocated for the perceptron.
+ *
+ * @param perceptron Perceptron to free.
+ */
+void free_perceptron(Perceptron perceptron)
+{
+    free(perceptron.w);
 }

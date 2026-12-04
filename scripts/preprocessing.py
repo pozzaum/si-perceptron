@@ -30,6 +30,23 @@ def generate_non_linear_ds():
     generate_folds(df_non_linear, "banknote")
 
 
+def generate_multidimensional_ds():
+
+    df = pd.read_csv(
+        "data/raw/data_banknote_authentication.txt",
+        header=None,
+        names=["variance", "skewness", "curtosis", "entropy", "class"]
+    )
+
+    df.to_csv(
+        "data/processed/banknote_4d_ds.csv",
+        index=False,
+        header=False
+    )
+
+    generate_folds(df, "banknote_4d")
+
+
 def generate_linear_ds():
 
     df = pd.read_csv("data/raw/iris.data", header=None, names=["sepal_length", "sepal_width", "petal_length", "petal_width", "species"])
@@ -111,5 +128,6 @@ def generate_folds(df, dataset_name, n_splits=10):
 
 if __name__ == "__main__":
     generate_non_linear_ds()
+    generate_multidimensional_ds()
     generate_linear_ds()
     generate_sintetic_ds()
